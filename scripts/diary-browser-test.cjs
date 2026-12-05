@@ -31,6 +31,19 @@ fs.mkdirSync(output, {recursive:true});
       window.__clockTicks = [];
       const nativeSetInterval = window.setInterval.bind(window);
       window.setInterval = (callback, delay, ...args) => { if (delay === 30000) window.__clockTicks.push(callback); return nativeSetInterval(callback, delay, ...args); };
+      const nativeSetTimeout=window.setTimeout.bind(window),nativeClearTimeout=window.clearTimeout.bind(window);
+      const longCallbacks=new Set();
+      window.__longTimers=new Map();
+      let longTimerId=0;
+      window.setTimeout=(callback,delay,...args)=>{
+        if(delay>5000 || longCallbacks.has(callback)){
+          longCallbacks.add(callback);
+          const id=--longTimerId;window.__longTimers.set(id,{at:window.__now+delay,callback:()=>callback(...args)});
+          return id;
+        }
+        return nativeSetTimeout(callback,delay,...args);
+      };
+      window.clearTimeout=id=>{window.__longTimers.delete(id);nativeClearTimeout(id);};
       window.__persisted = null;
       window.__backupChunks=[];
       window.__backupExport='';
@@ -78,7 +91,12 @@ fs.mkdirSync(output, {recursive:true});
         return {barAtBottom:Math.abs(bar.bottom-innerHeight)<1, pageAboveBar:Math.abs(rect.bottom-bar.top)<1, fullWidth:Math.abs(rect.width-innerWidth)<1, noHorizontalOverflow:page.scrollWidth<=page.clientWidth};
       }), {barAtBottom:true,pageAboveBar:true,fullWidth:true,noHorizontalOverflow:true}, 'Page and navigation fit the viewport');
     };
-    const advanceTime = milliseconds => page.evaluate(ms => { window.__now += ms; sessionStorage.setItem('diary-test-now', String(window.__now)); }, milliseconds);
+    const advanceTime = milliseconds => page.evaluate(ms => {
+      window.__now += ms;sessionStorage.setItem('diary-test-now',String(window.__now));
+      for(const [id,timer] of Array.from(window.__longTimers)){
+        if(timer.at<=window.__now){window.clearTimeout(id);timer.callback();}
+      }
+    }, milliseconds);
     await page.goto(base);
     await page.waitForFunction(() => document.querySelector('#dateTitle').textContent === 'Wednesday, November 18');
     await checkSharedNavigation();
@@ -620,6 +638,20 @@ fs.mkdirSync(output, {recursive:true});
     assert.equal(await page.locator('.task-row').count(),1,'The checked task moves into Finished');
     assert.equal(await page.locator('.task-text').inputValue(),'Buy fresh milk and bread','Checking a task flushes its latest pending edit');
     assert.equal(await page.locator('.task-checkbox').isChecked(),true);
+    assert.equal(await page.locator('.task-text').evaluate(input=>input.readOnly),false,'A newly finished task is editable during its five-minute window');
+    assert.equal(await page.locator('.task-checkbox').isEnabled(),true,'A newly finished task can be unchecked');
+    assert.equal(await page.locator('.task-completion-time').textContent(),'Completed Thursday, November 19, 2026 · 12:00:01 AM','Finished tasks show the full completion date, year, and time including seconds');
+    const firstCompletedAt=await page.locator('.task-completion-time').getAttribute('datetime');
+    assert.equal(firstCompletedAt,await page.evaluate(()=>window.__persisted.todolist.tasks[0].completedAt));
+    await page.locator('#menuButton').click();
+    await page.locator('#menuClockFormat').click();
+    await page.locator('input[name="clock-format"][value="24"]').check();
+    await page.locator('#dialogActions button').filter({hasText:'Save'}).click();
+    assert.equal(await page.locator('.task-completion-time').textContent(),'Completed Thursday, November 19, 2026 · 00:00:01','Completion times follow the 24-hour clock setting');
+    await page.locator('#menuButton').click();
+    await page.locator('#menuClockFormat').click();
+    await page.locator('input[name="clock-format"][value="12"]').check();
+    await page.locator('#dialogActions button').filter({hasText:'Save'}).click();
     assert.equal(await page.locator('.task-checkbox').evaluate(input=>getComputedStyle(input).backgroundColor),'rgb(38, 131, 75)','The finished checkbox is green');
     assert.equal(await page.locator('#addTask').isVisible(),false);
     assert.equal(await page.evaluate(()=>window.__persisted.todolist.tasks[0].id),originalTasks[0].id,'Completion preserves the task identity');
@@ -644,6 +676,42 @@ fs.mkdirSync(output, {recursive:true});
     await page.reload();
     await page.waitForFunction(()=>window.__persisted?.selectedSection==='finished');
     assert.equal(await page.locator('.task-text').inputValue(),'Buy fresh milk and bread','Finished tasks and their selected tab survive restart');
+    await advanceTime(299000);
+    assert.equal(await page.locator('.task-text').evaluate(input=>input.readOnly),false,'Finished tasks remain editable at four minutes and 59 seconds');
+    assert.equal(await page.locator('.task-checkbox').isEnabled(),true);
+    await page.locator('.task-text').fill('Buy fresh milk and bread for tomorrow');
+    await advanceTime(999);
+    assert.equal(await page.locator('.task-text').evaluate(input=>input.readOnly),false,'The editing window stays open until the full five minutes have elapsed');
+    await advanceTime(1);
+    assert.equal(await page.locator('.task-text').evaluate(input=>input.readOnly),true,'The deadline timer locks text at exactly five minutes without another tap');
+    assert.equal(await page.locator('.task-checkbox').isDisabled(),true,'The deadline timer disables returning the task to Todolist');
+    assert.equal(await page.locator('.task-lock-state').textContent(),'Locked');
+    assert.equal(await page.locator('#dateStateText').textContent(),'Tasks locked');
+    assert.equal(await page.locator('.task-completion-time').getAttribute('datetime'),firstCompletedAt,'Editing a finished task does not change its completion time');
+    const lockedTask=await page.evaluate(()=>window.__persisted.todolist.tasks[0]);
+    assert.equal(lockedTask.text,'Buy fresh milk and bread for tomorrow','The deadline flushes an accepted edit still waiting to autosave');
+    assert.equal(lockedTask.lockedAt,new Date(Date.parse(firstCompletedAt)+300000).toISOString());
+    await page.locator('.task-text').evaluate(input=>{
+      input.readOnly=false;input.value='A stale keyboard edit after expiry';
+      input.dispatchEvent(new Event('input',{bubbles:true}));
+    });
+    assert.equal(await page.locator('.task-text').inputValue(),lockedTask.text,'The input handler rejects expired edits even before stale controls refresh');
+    await page.locator('.task-checkbox').evaluate(input=>{
+      input.disabled=false;input.checked=false;input.dispatchEvent(new Event('change',{bubbles:true}));
+    });
+    assert.equal(await page.locator('.task-checkbox').isChecked(),true,'The checkbox handler rejects reopening an expired task');
+    assert.equal(await page.locator('.task-checkbox').isDisabled(),true);
+    assert.deepEqual(await page.evaluate(()=>window.__persisted.todolist.tasks[0]),lockedTask);
+    await advanceTime(-60000);
+    await page.reload();
+    await page.waitForFunction(()=>window.__persisted?.selectedSection==='finished');
+    assert.equal(await page.locator('.task-text').evaluate(input=>input.readOnly),true,'A persisted lock survives restart even if the device clock moves backward');
+    assert.equal(await page.locator('.task-checkbox').isDisabled(),true);
+    await advanceTime(60000);
+    await page.setViewportSize({width:320,height:640});
+    assert.equal(await page.locator('#taskPanel').evaluate(el=>el.scrollWidth<=el.clientWidth),true,'Full completion dates fit a small phone screen');
+    await page.screenshot({path:path.join(output,'finished-tasks-locked-320.png')});
+    await page.setViewportSize({width:360,height:800});
     const tasksBeforeMidnight=await page.evaluate(()=>window.__persisted.todolist);
     await page.evaluate(()=>{
       window.__now=Date.parse('2026-11-20T00:01:00+03:30');
@@ -689,7 +757,10 @@ fs.mkdirSync(output, {recursive:true});
       const aad=new TextEncoder().encode('ADiaryT.EncryptedBackup/v1');
       const plaintext=await crypto.subtle.decrypt({name:'AES-GCM',iv:decode(envelope.iv),additionalData:aad},key,decode(envelope.ciphertext));
       const backup=JSON.parse(new TextDecoder().decode(plaintext));
-      if (removeTasks) delete backup.todolist;
+      if (removeTasks === 'unchecked-copy') {
+        backup.todolist.tasks[0]={...backup.todolist.tasks[0],text:'Older editable copy',completedAt:'',lockedAt:''};
+      }
+      else if (removeTasks) delete backup.todolist;
       else backup.todolist.tasks.push({...backup.todolist.tasks[0]});
       const iv=crypto.getRandomValues(new Uint8Array(12));
       const ciphertext=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:aad},key,new TextEncoder().encode(JSON.stringify(backup)));
@@ -697,7 +768,7 @@ fs.mkdirSync(output, {recursive:true});
     },{archive:taskArchive,removeTasks});
     await addTask('Keep this local-only task');
     await page.locator('#finishedTab').click();
-    await page.locator('.task-checkbox').click();
+    assert.equal(await page.locator('.task-checkbox').isDisabled(),true,'A finished task remains locked on the following day');
     await page.locator('#todolistTab').click();
     await page.locator('.task-text').first().fill('Changed after backup');
     await page.evaluate(()=>window.App.flushSession());
@@ -733,7 +804,14 @@ fs.mkdirSync(output, {recursive:true});
     assert.deepEqual(importedTasks.saveLog,backedUpTasks.saveLog,'Task word history survives backup and restore');
     await page.locator('#finishedTab').click();
     assert.equal(await page.locator('.task-checkbox').isChecked(),true,'Restored completed tasks appear in Finished after restart');
-    assert.equal(await page.locator('.task-text').inputValue(),'Buy fresh milk and bread');
+    assert.equal(await page.locator('.task-text').inputValue(),backedUpTasks.tasks[0].text);
+    assert.equal(await page.locator('.task-checkbox').isDisabled(),true,'Encrypted restore preserves the completed task lock');
+    assert.equal(await page.locator('.task-text').evaluate(input=>input.readOnly),true);
+    await previewTasks(await rewriteBackup('unchecked-copy'));
+    assert.match(await page.locator('#dialogBody').textContent(),/Locked finished tasks on this device will be kept/);
+    await page.locator('#dialogActions button').filter({hasText:'Restore backup'}).click();
+    await page.evaluate(()=>window.App.flushSession());
+    assert.deepEqual(await page.evaluate(()=>window.__persisted.todolist.tasks[0]),importedTasks.tasks[0],'An older unchecked backup cannot edit or reopen a locked task');
     await previewTasks(await rewriteBackup(true));
     assert.equal((await page.locator('#dialogBody').textContent()).includes('Matching tasks'),false,'Older diary backups do not promise a task restore');
     await page.locator('#dialogActions button').filter({hasText:'Restore backup'}).click();
@@ -745,9 +823,35 @@ fs.mkdirSync(output, {recursive:true});
     await page.locator('#dialogActions button').filter({hasText:'Decrypt'}).click();
     await page.waitForFunction(()=>/Could not decrypt/.test(document.querySelector('#toast').textContent));
     assert.deepEqual(await page.evaluate(()=>window.__persisted.todolist),importedTasks,'An invalid task archive is rejected without changing tasks');
+    const migration=await context.newPage();
+    migration.on('pageerror',error=>errors.push(error.message));
+    await migration.addInitScript(()=>{
+      localStorage.setItem('diary-offline-v1',JSON.stringify({
+        version:5,selectedKey:'2026-11-18',selectedSection:'finished',settings:{use24Hour:true},entries:{},
+        todolist:{tasks:[
+          {id:'old-finished',text:'Finished in the previous version',completedAt:'2026-11-17T10:00:00.000Z'},
+          {id:'recent-finished',text:'Finished one minute ago',completedAt:'2026-11-18T14:59:00.000Z'},
+          {id:'unfinished',text:'Still to do',completedAt:''}
+        ],saveLog:[]}
+      }));
+    });
+    await migration.goto(base);
+    await migration.waitForFunction(()=>window.__persisted?.todolist?.tasks?.length===3);
+    assert.equal(await migration.locator('.task-text').first().evaluate(input=>input.readOnly),true,'Upgrading locks existing finished tasks whose original five-minute deadline has passed');
+    assert.equal(await migration.locator('.task-checkbox').first().isDisabled(),true);
+    assert.equal(await migration.locator('.task-text').nth(1).evaluate(input=>input.readOnly),false,'Upgrading preserves the remainder of a recent task completion window');
+    assert.equal(await migration.locator('.task-checkbox').nth(1).isEnabled(),true);
+    assert.equal(await migration.evaluate(()=>window.__persisted.todolist.saveLog.length),0,'Persisting lock metadata does not invent text autosaves');
+    await migration.evaluate(()=>{
+      window.__now+=4*60000;sessionStorage.setItem('diary-test-now',String(window.__now));
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    assert.equal(await migration.locator('.task-text').nth(1).evaluate(input=>input.readOnly),true,'Resuming the app applies expired task locks even while deadline timers were suspended');
+    assert.equal(await migration.locator('.task-checkbox').nth(1).isDisabled(),true);
+    await migration.close();
     assert.deepEqual(external, [], 'Backup and restore stay offline');
     assert.deepEqual(errors, [], 'No runtime JavaScript errors during encrypted backup export/import');
-    console.log('Diary browser checks passed: dated Diary/Notes, persistent Todolist/Finished checkboxes, task edits/duplicates/RTL, midnight/restart persistence, five-minute word history, small-screen layout, offline encrypted backups, task/date merging, older backups and failed/cancelled restore protection.');
+    console.log('Diary browser checks passed: dated Diary/Notes, persistent tasks, full completion timestamps, 12/24-hour clocks, exact five-minute locks, stale-event protection, restart/clock-change/upgrade/resume locks, word history, phone layout, encrypted restore and locked-task preservation.');
     console.log('Screenshots: ' + output);
   } finally {
     if (browser) await browser.close();

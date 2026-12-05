@@ -4,6 +4,7 @@
   const $ = id => document.getElementById(id);
   const STORAGE_KEY = 'diary-offline-v1';
   const SAVE_LOG_MINUTES = 5;
+  const FINISHED_TASK_EDIT_MS = 5 * 60 * 1000;
   const MONTHS = ['Farvardin','Ordibehesht','Khordad','Tir','Mordad','Shahrivar','Mehr','Aban','Azar','Dey','Bahman','Esfand'];
   const WEEKDAYS = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
   const defaults = {dark:false, use24Hour:true};
@@ -11,6 +12,7 @@
   let entries = {};
   let todolist = emptyTodolist();
   let tasksChanged = false;
+  let taskLockTimer = 0;
   let selectedKey = '';
   let selectedSection = 'diary';
   let todayKey = '';
@@ -91,7 +93,7 @@
   function stateSnapshot() {
     const copy = {};
     for (const [key, entry] of Object.entries(entries)) copy[key] = {...entry,notes:{...entry.notes}};
-    return {version:5, settings, selectedKey, selectedSection, entries:copy,
+    return {version:6, settings, selectedKey, selectedSection, entries:copy,
       todolist:{...todolist,tasks:todolist.tasks.map(task=>({...task}))}};
   }
   function persistNow() {
@@ -142,13 +144,14 @@
     const tasks=[],ids=new Set();
     for (const task of value.tasks) {
       if (!task || typeof task.id !== 'string' || !task.id || ids.has(task.id) || typeof task.text !== 'string' ||
-          (task.completedAt && !validTimestamp(task.completedAt))) {
+          (task.completedAt && !validTimestamp(task.completedAt)) || (task.lockedAt && !validTimestamp(task.lockedAt))) {
         if (strict) throw new Error('The backup contains an invalid task.');
         continue;
       }
       ids.add(task.id);
       tasks.push({id:task.id,text:task.text,createdAt:validTimestamp(task.createdAt)?task.createdAt:'',
-        updatedAt:validTimestamp(task.updatedAt)?task.updatedAt:'',completedAt:task.completedAt || ''});
+        updatedAt:validTimestamp(task.updatedAt)?task.updatedAt:'',completedAt:task.completedAt || '',
+        lockedAt:task.completedAt && taskIsLocked(task) ? task.lockedAt || taskLockDeadline(task) : ''});
     }
     const savedAt=validTimestamp(value.savedAt)?value.savedAt:'';
     return {tasks,text:taskText(tasks),savedAt,updatedAt:validTimestamp(value.updatedAt)?value.updatedAt:savedAt,
@@ -392,11 +395,55 @@
   }
   function visibleTasks() { return todolist.tasks.filter(task => !!task.completedAt === (selectedSection === 'finished')); }
   function sizeTaskInput(input) { input.style.height='0px';input.style.height=input.scrollHeight+'px'; }
-  function taskCheckboxLabel(task) { return (task.completedAt ? 'Reopen task: ' : 'Finish task: ') + (task.text.trim() || 'Untitled task'); }
+  function taskLockDeadline(task) { return new Date(Date.parse(task.completedAt)+FINISHED_TASK_EDIT_MS).toISOString(); }
+  function taskIsLocked(task) {
+    return !!task.completedAt && (!!task.lockedAt || Date.now() >= Date.parse(task.completedAt)+FINISHED_TASK_EDIT_MS);
+  }
+  function taskCompletionTime(value) {
+    return new Intl.DateTimeFormat(undefined,{hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:!settings.use24Hour}).format(new Date(value));
+  }
+  function taskCheckboxLabel(task) {
+    return (taskIsLocked(task) ? 'Finished task, locked: ' : task.completedAt ? 'Reopen task: ' : 'Finish task: ') + (task.text.trim() || 'Untitled task');
+  }
+  function updateTaskLockControls() {
+    if (!isTaskSection()) return;
+    const tasks=new Map(todolist.tasks.map(task=>[task.id,task]));
+    for (const row of $('taskList').children) {
+      const task=tasks.get(row.dataset.taskId),locked=taskIsLocked(task);
+      row.classList.toggle('task-locked',locked);
+      row.querySelector('.task-text').readOnly=locked;
+      const checkbox=row.querySelector('.task-checkbox');
+      checkbox.disabled=locked;checkbox.checked=!!task.completedAt;
+      checkbox.setAttribute('aria-label',taskCheckboxLabel(task));
+      if (!task.completedAt) continue;
+      const date=new Intl.DateTimeFormat(undefined,{weekday:'long',month:'long',day:'numeric',year:'numeric'}).format(new Date(task.completedAt));
+      const time=row.querySelector('.task-completion-time');
+      time.dateTime=task.completedAt;time.textContent='Completed '+date+' · '+taskCompletionTime(task.completedAt);
+      row.querySelector('.task-lock-state').textContent=locked?'Locked':'Editable until '+taskCompletionTime(taskLockDeadline(task));
+    }
+    const allLocked=selectedSection==='finished' && visibleTasks().length>0 && visibleTasks().every(taskIsLocked);
+    $('dateStateText').textContent=allLocked?'Tasks locked':'Editable';
+    $('lockIcon').textContent=allLocked?'▣':'●';
+    $('dateStateText').parentElement.classList.toggle('locked',allLocked);
+  }
+  function refreshFinishedTaskLocks() {
+    clearTimeout(taskLockTimer);
+    if (!restored) return;
+    const expired=todolist.tasks.filter(task=>task.completedAt && !task.lockedAt && taskIsLocked(task));
+    if (expired.length) {
+      // Save edits accepted before the deadline before making their rows read only.
+      flushSession();
+      for (const task of expired) task.lockedAt=taskLockDeadline(task);
+      persistNow();
+    }
+    updateTaskLockControls();
+    const deadlines=todolist.tasks.filter(task=>task.completedAt && !task.lockedAt).map(task=>Date.parse(task.completedAt)+FINISHED_TASK_EDIT_MS);
+    if (deadlines.length) taskLockTimer=setTimeout(refreshFinishedTaskLocks,Math.min(2147483647,Math.max(1,Math.min(...deadlines)-Date.now())));
+  }
   function renderTasks() {
     const finished=selectedSection === 'finished',tasks=visibleTasks();
     $('taskPanel').setAttribute('aria-labelledby',finished?'finishedTab':'todolistTab');
-    $('taskHint').textContent=finished?'Finished tasks are kept here. Uncheck one to put it back.':'Tasks stay here until you check them off.';
+    $('taskHint').textContent=finished?'Finished tasks can be edited or unchecked for 5 minutes, then they lock.':'Tasks stay here until you check them off.';
     $('addTask').hidden=finished;
     $('taskList').setAttribute('aria-label',finished?'Finished tasks':'Tasks to do');
     $('taskList').replaceChildren();
@@ -412,26 +459,38 @@
       input.className='task-text';input.value=task.text;input.dir='auto';input.rows=1;input.spellcheck=true;
       input.placeholder='Write a task…';input.setAttribute('aria-label','Task');
       highlight.hidden=true;highlight.setAttribute('aria-hidden','true');
-      wrap.append(highlight,input);row.append(label,wrap);$('taskList').append(row);
+      wrap.append(highlight,input);
+      const content=textNode('div','','task-content');content.append(wrap);
+      if (task.completedAt) {
+        const details=textNode('div','','task-details');
+        details.append(textNode('time','','task-completion-time'),textNode('span','','task-lock-state'));
+        content.append(details);
+      }
+      row.append(label,content);$('taskList').append(row);
       sizeTaskInput(input);
       input.addEventListener('input',() => {
+        if (taskIsLocked(task)) {
+          input.value=task.text;sizeTaskInput(input);refreshFinishedTaskLocks();return;
+        }
         task.text=input.value;task.updatedAt=isoNow();tasksChanged=true;
         checkbox.setAttribute('aria-label',taskCheckboxLabel(task));
         clearAddedWordHighlight();sizeTaskInput(input);updateMeta();scheduleAutosave();
       });
       checkbox.addEventListener('change',() => {
+        if (taskIsLocked(task)) { checkbox.checked=true;refreshFinishedTaskLocks();return; }
         clearAddedWordHighlight();clearTimeout(typingTimer);
-        task.completedAt=checkbox.checked?isoNow():'';task.updatedAt=isoNow();tasksChanged=true;
+        task.completedAt=checkbox.checked?isoNow():'';task.lockedAt='';task.updatedAt=isoNow();tasksChanged=true;
         flushSession();renderTasks();updateMeta();
         showToast(checkbox.checked?'Task moved to Finished.':'Task moved to Todolist.');
       });
     }
+    refreshFinishedTaskLocks();
   }
   function addTask() {
     if (!restored || selectedSection !== 'todolist') return;
     clearTimeout(typingTimer);clearAddedWordHighlight();
     const at=isoNow(),id=Array.from(crypto.getRandomValues(new Uint8Array(16)),byte=>byte.toString(16).padStart(2,'0')).join('');
-    todolist.tasks.push({id,text:'',createdAt:at,updatedAt:at,completedAt:''});tasksChanged=true;
+    todolist.tasks.push({id,text:'',createdAt:at,updatedAt:at,completedAt:'',lockedAt:''});tasksChanged=true;
     flushSession();renderTasks();updateMeta();
     $('taskList').lastElementChild.querySelector('.task-text').focus();
   }
@@ -493,6 +552,7 @@
       const j = jalaliForKey(selectedKey);
       $('dateSubtitle').textContent = j.day + ' ' + j.monthName + ' ' + j.year + ' · ' + nowTime(now);
     }
+    refreshFinishedTaskLocks();
   }
   function selectDate(key, section=isTaskSection()?'diary':selectedSection) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(key)) return;
@@ -747,6 +807,7 @@
       renderClock();
       if (!isTaskSection()) $('dateSubtitle').textContent = jalaliLabel(selectedKey) + ' · ' + nowTime();
       updateSavedAt(activeRecord()); updateMenuPreferences(); schedulePersist();
+      updateTaskLockControls();
     });
   }
   function showAbout() {
@@ -832,14 +893,15 @@
     const body=document.createElement('div');
     body.append(textNode('p','This encrypted backup contains '+dates.length+' '+(dates.length===1?'date':'dates')+'.'));
     body.append(textNode('p',existingCount+' matching '+(existingCount===1?'date will be replaced':'dates will be replaced')+'; other dates already on this device will be kept.','hint'));
-    if (backup.todolist) body.append(textNode('p','Todolist and Finished tasks will also be restored. Matching tasks will be replaced; tasks added only on this device will be kept.','hint'));
+    if (backup.todolist) body.append(textNode('p','Todolist and Finished tasks will also be restored. Matching tasks will be replaced; tasks added only on this device will be kept. Locked finished tasks on this device will be kept.','hint'));
     dialog('Restore encrypted diary',body,[{label:'Cancel',value:false},{label:'Restore backup',value:true,className:'primary'}]).then(ok=>{
       if(!ok)return;
       flushSession();
       const merged = {...stateSnapshot(), entries:{...entries, ...imported}};
       if (backup.todolist) {
         const ids=new Set(backup.todolist.tasks.map(task=>task.id));
-        const tasks=[...backup.todolist.tasks,...todolist.tasks.filter(task=>!ids.has(task.id))];
+        const locked=new Map(todolist.tasks.filter(taskIsLocked).map(task=>[task.id,task]));
+        const tasks=[...backup.todolist.tasks.map(task=>locked.get(task.id)||task),...todolist.tasks.filter(task=>!ids.has(task.id))];
         merged.todolist={...backup.todolist,tasks,text:taskText(tasks)};
       }
       if (window.ADiaryTNative && !native('persist', merged)) {
@@ -946,7 +1008,8 @@
     $('dialogBackdrop').addEventListener('click', e => { if (e.target === $('dialogBackdrop')) finishDialog(null); });
     document.addEventListener('click', e => { if (!e.target.closest('#menuPopover') && !e.target.closest('[data-open-menu]')) closeMenu(); });
     document.addEventListener('keydown', e => { if (e.key === 'Escape' && handleBack()) e.preventDefault(); });
-    document.addEventListener('visibilitychange', () => { if (document.hidden) flushSession(); }); window.addEventListener('pagehide', flushSession);
+    document.addEventListener('visibilitychange', () => { if (document.hidden) flushSession(); else renderClock(); }); window.addEventListener('pagehide', flushSession);
+    window.addEventListener('pageshow',renderClock);
   }
   function handleBack() {
     if (!$('dialogBackdrop').hidden) { finishDialog(null); return true; }

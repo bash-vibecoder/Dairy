@@ -1,3 +1,11 @@
+# ADiaryT 1.14
+
+- Show each finished task's full completion date and time, including seconds and the selected 12-hour or 24-hour clock format.
+- Allow editing and unchecking for five minutes after completion, then lock the text and checkbox automatically. Edits do not extend the deadline.
+- Preserve task locks across restarts, clock changes, and encrypted restore. Existing finished tasks older than five minutes lock when loaded.
+- Keep already locked finished tasks when importing older copies of the same task.
+- Android version 1.14 (version code 24), packaged as `ADiaryT-v1.14.apk`.
+
 # ADiaryT 1.13
 
 - Add Todolist next to Notes, with editable tasks that persist across dates, midnight, and app restarts.

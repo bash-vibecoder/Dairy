@@ -1,3 +1,10 @@
+# ADiaryT 1.15
+
+- Show the original Added date and time below every task in Todolist and Finished, including seconds and the selected clock format.
+- Keep the task creation time unchanged when editing, completing, reopening, restarting, or restoring an encrypted backup.
+- Show that the added time is unavailable for older imported tasks without a recorded creation time.
+- Android version 1.15 (version code 25), packaged as `ADiaryT-v1.15.apk`.
+
 # ADiaryT 1.14
 
 - Show each finished task's full completion date and time, including seconds and the selected 12-hour or 24-hour clock format.

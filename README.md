@@ -13,6 +13,7 @@ ADiaryT is a private, fully offline Android diary with a Notepad++-inspired writ
 - The current entry autosaves after typing pauses and records the save time
 - Separate Diary and Notes tabs keep independent writing and autosave history for each date; both save offline after typing pauses
 - Todolist and Finished tabs keep one persistent task list across all dates. Check a task to move it to Finished with a green checkbox and the full completion date and time, including seconds in your chosen clock format
+- Each task shows its original Added date and time below the text. Editing, finishing, reopening, restarting, and encrypted backup restore preserve the creation time; the label follows your chosen clock format
 - Finished tasks can be edited or unchecked for five minutes after completion. They then lock permanently: their text becomes read-only and their checkbox cannot return them to Todolist. Editing does not extend the five-minute window; locks survive restarts and encrypted backup restore
 - Unfinished tasks stay editable across midnight and restarts. Tasks autosave with five-minute word history and are included in encrypted backups. Import keeps locked finished tasks and tasks added only on this device; older backups leave the task list intact
 - Diary is editable only today; Notes are editable today and on future dates, and both sections are read-only for past dates
@@ -39,9 +40,9 @@ The build is offline and uses the Android tools already configured in this works
 bash scripts/build.sh
 ```
 
-The current release is **1.14** (Android version code **24**), written to `dist/ADiaryT-v1.14.apk`.
+The current release is **1.15** (Android version code **25**), written to `dist/ADiaryT-v1.15.apk`.
 
-For the next release, use **1.15** with a higher Android version code (for example, **25**), then **1.16**, and so on. Set `android:versionName` and `android:versionCode` in `app/src/main/AndroidManifest.xml`. The build derives the APK filename from that version and verifies the packaged version and filename match. GitHub release tags and assets use the same version, such as `v1.14` and `ADiaryT-v1.14.apk`.
+For the next release, use **1.16** with a higher Android version code (for example, **26**), then **1.17**, and so on. Set `android:versionName` and `android:versionCode` in `app/src/main/AndroidManifest.xml`. The build derives the APK filename from that version and verifies the packaged version and filename match. GitHub release tags and assets use the same version, such as `v1.15` and `ADiaryT-v1.15.apk`.
 
 Calendar integration checks use a separately installed Playwright browser:
 

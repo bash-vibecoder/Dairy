@@ -402,6 +402,10 @@
   function taskCompletionTime(value) {
     return new Intl.DateTimeFormat(undefined,{hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:!settings.use24Hour}).format(new Date(value));
   }
+  function taskDateTime(value) {
+    const date=new Intl.DateTimeFormat(undefined,{weekday:'long',month:'long',day:'numeric',year:'numeric'}).format(new Date(value));
+    return date+' · '+taskCompletionTime(value);
+  }
   function taskCheckboxLabel(task) {
     return (taskIsLocked(task) ? 'Finished task, locked: ' : task.completedAt ? 'Reopen task: ' : 'Finish task: ') + (task.text.trim() || 'Untitled task');
   }
@@ -415,10 +419,13 @@
       const checkbox=row.querySelector('.task-checkbox');
       checkbox.disabled=locked;checkbox.checked=!!task.completedAt;
       checkbox.setAttribute('aria-label',taskCheckboxLabel(task));
+      const added=row.querySelector('.task-added-time');
+      if (validTimestamp(task.createdAt)) {
+        added.dateTime=task.createdAt;added.textContent='Added '+taskDateTime(task.createdAt);
+      } else added.textContent='Added time unavailable';
       if (!task.completedAt) continue;
-      const date=new Intl.DateTimeFormat(undefined,{weekday:'long',month:'long',day:'numeric',year:'numeric'}).format(new Date(task.completedAt));
       const time=row.querySelector('.task-completion-time');
-      time.dateTime=task.completedAt;time.textContent='Completed '+date+' · '+taskCompletionTime(task.completedAt);
+      time.dateTime=task.completedAt;time.textContent='Completed '+taskDateTime(task.completedAt);
       row.querySelector('.task-lock-state').textContent=locked?'Locked':'Editable until '+taskCompletionTime(taskLockDeadline(task));
     }
     const allLocked=selectedSection==='finished' && visibleTasks().length>0 && visibleTasks().every(taskIsLocked);
@@ -461,11 +468,12 @@
       highlight.hidden=true;highlight.setAttribute('aria-hidden','true');
       wrap.append(highlight,input);
       const content=textNode('div','','task-content');content.append(wrap);
+      const details=textNode('div','','task-details');
+      details.append(textNode(validTimestamp(task.createdAt)?'time':'span','','task-added-time'));
       if (task.completedAt) {
-        const details=textNode('div','','task-details');
         details.append(textNode('time','','task-completion-time'),textNode('span','','task-lock-state'));
-        content.append(details);
       }
+      content.append(details);
       row.append(label,content);$('taskList').append(row);
       sizeTaskInput(input);
       input.addEventListener('input',() => {

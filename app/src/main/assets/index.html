@@ -37,7 +37,17 @@
     <nav class="entry-tabs" role="tablist" aria-label="Entry section">
       <button id="diaryTab" type="button" role="tab" class="active" aria-selected="true">Diary</button>
       <button id="notesTab" type="button" role="tab" aria-selected="false">Notes</button>
+      <button id="todolistTab" type="button" role="tab" aria-selected="false" aria-controls="taskPanel">Todolist</button>
+      <button id="finishedTab" type="button" role="tab" aria-selected="false" aria-controls="taskPanel">Finished</button>
     </nav>
+    <section id="taskPanel" class="task-panel" role="tabpanel" aria-labelledby="todolistTab" hidden>
+      <div class="task-toolbar">
+        <p id="taskHint">Tasks stay here until you check them off.</p>
+        <button id="addTask" type="button">+ Add task</button>
+      </div>
+      <div id="taskList" class="task-list" role="list" aria-label="Tasks to do"></div>
+      <p id="taskEmpty" class="task-empty">No tasks yet. Tap + Add task to start.</p>
+    </section>
     <div class="editor-wrap" id="editorWrap">
       <div id="lineNumbers" class="line-numbers" aria-hidden="true">1</div>
       <pre id="editorHighlight" class="editor-highlight" aria-hidden="true" hidden></pre>

@@ -1,3 +1,11 @@
+# ADiaryT 1.13
+
+- Add Todolist next to Notes, with editable tasks that persist across dates, midnight, and app restarts.
+- Add a checkbox to each task. Checked tasks move to Finished and display a green checked box; unchecking returns them to Todolist.
+- Autosave tasks offline with five-minute word history and include both task tabs in encrypted exports and imports.
+- Preserve tasks added only on the device during import, and keep the current task list when restoring an older backup without tasks.
+- Android version 1.13 (version code 23), packaged as `ADiaryT-v1.13.apk`.
+
 # ADiaryT 1.12
 
 - Add an offline encrypted backup export and import flow for all dates, Diary entries, Notes, and autosave word history.

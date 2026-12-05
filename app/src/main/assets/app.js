@@ -9,6 +9,8 @@
   const defaults = {dark:false, use24Hour:true};
   let settings = {...defaults};
   let entries = {};
+  let todolist = emptyTodolist();
+  let tasksChanged = false;
   let selectedKey = '';
   let selectedSection = 'diary';
   let todayKey = '';
@@ -43,7 +45,9 @@
     return offset>0?amount+' from today':amount+' before today';
   }
   function isLocked(key) { return key < todayKey; }
+  function isTaskSection(section=selectedSection) { return section === 'todolist' || section === 'finished'; }
   function sectionIsLocked(key=selectedKey, section=selectedSection) {
+    if (isTaskSection(section)) return false;
     return section === 'diary' ? key !== todayKey : key < todayKey;
   }
   function nowTime(date = new Date()) {
@@ -87,7 +91,8 @@
   function stateSnapshot() {
     const copy = {};
     for (const [key, entry] of Object.entries(entries)) copy[key] = {...entry,notes:{...entry.notes}};
-    return {version:4, settings, selectedKey, selectedSection, entries:copy};
+    return {version:5, settings, selectedKey, selectedSection, entries:copy,
+      todolist:{...todolist,tasks:todolist.tasks.map(task=>({...task}))}};
   }
   function persistNow() {
     clearTimeout(persistTimer);
@@ -121,10 +126,34 @@
     return entries[key];
   }
   function activeRecord(key=selectedKey, section=selectedSection) {
+    if (isTaskSection(section)) return todolist;
     const entry=getEntry(key);
     return section === 'notes' ? entry.notes : entry;
   }
   function validTimestamp(value) { return typeof value === 'string' && Number.isFinite(Date.parse(value)); }
+  function emptyTodolist() { return {tasks:[],text:'',savedAt:'',updatedAt:'',saveLog:[]}; }
+  function taskText(tasks=todolist.tasks) { return tasks.map(task => task.text).join('\n'); }
+  function normalizeTodolist(value, strict=false) {
+    if (value === undefined) return emptyTodolist();
+    if (!value || typeof value !== 'object' || !Array.isArray(value.tasks)) {
+      if (strict) throw new Error('The backup contains an invalid task list.');
+      return emptyTodolist();
+    }
+    const tasks=[],ids=new Set();
+    for (const task of value.tasks) {
+      if (!task || typeof task.id !== 'string' || !task.id || ids.has(task.id) || typeof task.text !== 'string' ||
+          (task.completedAt && !validTimestamp(task.completedAt))) {
+        if (strict) throw new Error('The backup contains an invalid task.');
+        continue;
+      }
+      ids.add(task.id);
+      tasks.push({id:task.id,text:task.text,createdAt:validTimestamp(task.createdAt)?task.createdAt:'',
+        updatedAt:validTimestamp(task.updatedAt)?task.updatedAt:'',completedAt:task.completedAt || ''});
+    }
+    const savedAt=validTimestamp(value.savedAt)?value.savedAt:'';
+    return {tasks,text:taskText(tasks),savedAt,updatedAt:validTimestamp(value.updatedAt)?value.updatedAt:savedAt,
+      saveLog:Array.isArray(value.saveLog)?normalizeSaveLog(value.saveLog):[]};
+  }
   function localSaveBlockKey(value) {
     const date = new Date(value);
     return [date.getFullYear(),date.getMonth(),date.getDate(),date.getHours(),Math.floor(date.getMinutes()/SAVE_LOG_MINUTES)].join(':');
@@ -189,10 +218,12 @@
     settings = {...defaults, ...(state && state.settings || {})};
     settings.use24Hour = settings.use24Hour !== false;
     entries = migrateDocuments(state || {});
+    todolist = normalizeTodolist(state?.todolist);
     // The current entry is created on first launch; older entries are permanently read-only.
     getEntry(todayKey);
     selectedKey = state && state.selectedKey === todayKey ? state.selectedKey : todayKey;
     selectedSection = selectedKey === todayKey && state?.selectedSection === 'notes' ? 'notes' : 'diary';
+    if (isTaskSection(state?.selectedSection)) selectedSection = state.selectedSection;
     for (const key of Object.keys(entries)) if (isLocked(key)) entries[key].locked = true;
     restored = true; loading = false;
     applyTheme(); renderDate(); renderClock(); schedulePersist();
@@ -218,7 +249,18 @@
     }
   }
   function currentEntry() { return getEntry(selectedKey); }
-  function editorLine() { return $('editor').value.slice(0, $('editor').selectionEnd).split('\n').length; }
+  function editorLine() {
+    if (isTaskSection()) {
+      const input=document.activeElement, id=input?.closest('.task-row')?.dataset.taskId;
+      let line=1;
+      for (const task of todolist.tasks) {
+        if (task.id === id) return line + task.text.slice(0,input.selectionEnd).split('\n').length - 1;
+        line+=task.text.split('\n').length;
+      }
+      return line;
+    }
+    return $('editor').value.slice(0, $('editor').selectionEnd).split('\n').length;
+  }
   function wordTokens(value) {
     const tokens = [], expression = /[\p{L}\p{M}\p{N}_]+/gu;
     let match, line = 1, consumed = 0;
@@ -301,10 +343,11 @@
   function commitCurrent() {
     if (!restored || sectionIsLocked() || !$('editor')) { pendingSaveLine = null; return false; }
     const entry = activeRecord();
-    const text = $('editor').value;
-    if (entry.text === text) { pendingSaveLine = null; return false; }
+    const text = isTaskSection() ? taskText() : $('editor').value;
+    if (entry.text === text && !(isTaskSection() && tasksChanged)) { pendingSaveLine = null; return false; }
     const at = isoNow(), changes = wordChanges(entry.text,text);
     entry.text = text; entry.updatedAt = at; entry.savedAt = at;
+    if (isTaskSection()) tasksChanged = false;
     const line = pendingSaveLine || editorLine();
     const latest = entry.saveLog[entry.saveLog.length - 1];
     if (latest?.source === 'autosave' && localSaveBlockKey(latest.at) === localSaveBlockKey(at)) {
@@ -332,32 +375,87 @@
     $('lineNumbers').scrollTop = $('editor').scrollTop;
   }
   function updateMeta() {
+    if (isTaskSection()) {
+      const tasks=visibleTasks(),text=taskText(tasks),words=text.trim()?text.trim().split(/\s+/).length:0;
+      $('entryMeta').textContent=tasks.length+' task'+(tasks.length===1?'':'s')+' · '+words+' word'+(words===1?'':'s');
+      return;
+    }
     const text = $('editor').value;
     const words = text.trim() ? text.trim().split(/\s+/).length : 0;
     $('entryMeta').textContent = words + ' word' + (words === 1 ? '' : 's') + ' · ' + text.length.toLocaleString() + ' character' + (text.length === 1 ? '' : 's');
   }
   function updateSavedAt(entry) {
     $('savedAt').textContent = entry.savedAt ? 'Saved at ' + nowTime(new Date(entry.savedAt)) : 'Not saved yet';
-    const label=selectedSection === 'notes' ? 'notes' : 'diary';
+    const label=isTaskSection() ? 'task list' : selectedSection === 'notes' ? 'notes' : 'diary';
     $('savedAt').title='Show autosave times for these '+label;
-    $('savedAt').setAttribute('aria-label', 'Show autosave times for ' + label + ' on ' + longDate(fromKey(selectedKey)) + '. ' + $('savedAt').textContent);
+    $('savedAt').setAttribute('aria-label', 'Show autosave times for ' + label + (isTaskSection() ? '' : ' on ' + longDate(fromKey(selectedKey))) + '. ' + $('savedAt').textContent);
+  }
+  function visibleTasks() { return todolist.tasks.filter(task => !!task.completedAt === (selectedSection === 'finished')); }
+  function sizeTaskInput(input) { input.style.height='0px';input.style.height=input.scrollHeight+'px'; }
+  function taskCheckboxLabel(task) { return (task.completedAt ? 'Reopen task: ' : 'Finish task: ') + (task.text.trim() || 'Untitled task'); }
+  function renderTasks() {
+    const finished=selectedSection === 'finished',tasks=visibleTasks();
+    $('taskPanel').setAttribute('aria-labelledby',finished?'finishedTab':'todolistTab');
+    $('taskHint').textContent=finished?'Finished tasks are kept here. Uncheck one to put it back.':'Tasks stay here until you check them off.';
+    $('addTask').hidden=finished;
+    $('taskList').setAttribute('aria-label',finished?'Finished tasks':'Tasks to do');
+    $('taskList').replaceChildren();
+    $('taskEmpty').hidden=tasks.length>0;
+    $('taskEmpty').textContent=finished?'No finished tasks yet. Check a task in Todolist to move it here.':'No tasks yet. Tap + Add task to start.';
+    for (const task of tasks) {
+      const row=textNode('div','','task-row'+(finished?' completed':''));
+      row.dataset.taskId=task.id;row.setAttribute('role','listitem');
+      const label=textNode('label','','task-check'),checkbox=document.createElement('input');
+      checkbox.type='checkbox';checkbox.className='task-checkbox';checkbox.checked=!!task.completedAt;
+      checkbox.setAttribute('aria-label',taskCheckboxLabel(task));label.append(checkbox);
+      const wrap=textNode('div','','task-editor'),input=document.createElement('textarea'),highlight=textNode('pre','','task-highlight');
+      input.className='task-text';input.value=task.text;input.dir='auto';input.rows=1;input.spellcheck=true;
+      input.placeholder='Write a task…';input.setAttribute('aria-label','Task');
+      highlight.hidden=true;highlight.setAttribute('aria-hidden','true');
+      wrap.append(highlight,input);row.append(label,wrap);$('taskList').append(row);
+      sizeTaskInput(input);
+      input.addEventListener('input',() => {
+        task.text=input.value;task.updatedAt=isoNow();tasksChanged=true;
+        checkbox.setAttribute('aria-label',taskCheckboxLabel(task));
+        clearAddedWordHighlight();sizeTaskInput(input);updateMeta();scheduleAutosave();
+      });
+      checkbox.addEventListener('change',() => {
+        clearAddedWordHighlight();clearTimeout(typingTimer);
+        task.completedAt=checkbox.checked?isoNow():'';task.updatedAt=isoNow();tasksChanged=true;
+        flushSession();renderTasks();updateMeta();
+        showToast(checkbox.checked?'Task moved to Finished.':'Task moved to Todolist.');
+      });
+    }
+  }
+  function addTask() {
+    if (!restored || selectedSection !== 'todolist') return;
+    clearTimeout(typingTimer);clearAddedWordHighlight();
+    const at=isoNow(),id=Array.from(crypto.getRandomValues(new Uint8Array(16)),byte=>byte.toString(16).padStart(2,'0')).join('');
+    todolist.tasks.push({id,text:'',createdAt:at,updatedAt:at,completedAt:''});tasksChanged=true;
+    flushSession();renderTasks();updateMeta();
+    $('taskList').lastElementChild.querySelector('.task-text').focus();
   }
   function renderDate() {
     clearAddedWordHighlight();
     const date = fromKey(selectedKey), entry = activeRecord(), locked = sectionIsLocked();
-    const today = selectedKey === todayKey;
+    const today = selectedKey === todayKey,taskSection=isTaskSection();
     const jalali = jalaliForKey(selectedKey);
-    $('dateKicker').textContent = relativeDayLabel(selectedKey).toUpperCase();
-    $('dateTitle').textContent = longDate(date);
-    $('dateSubtitle').textContent = jalali.day + ' ' + jalali.monthName + ' ' + jalali.year + ' · ' + nowTime();
+    $('dateKicker').textContent = taskSection ? 'ALL DAYS' : relativeDayLabel(selectedKey).toUpperCase();
+    $('dateTitle').textContent = taskSection ? (selectedSection === 'finished' ? 'Finished' : 'Todolist') : longDate(date);
+    $('dateSubtitle').textContent = taskSection ? 'Your tasks stay saved across every day' : jalali.day + ' ' + jalali.monthName + ' ' + jalali.year + ' · ' + nowTime();
+    document.querySelector('.date-card').setAttribute('aria-label',taskSection?'Persistent tasks':'Selected diary date');
     $('topDate').textContent = shortDate(new Date()) + ' · ' + nowTime();
-    $('entryLabel').textContent = selectedSection === 'notes'
+    $('entryLabel').textContent = taskSection ? (selectedSection === 'finished' ? 'FINISHED TASKS' : 'TASKS TO DO') : selectedSection === 'notes'
       ? (today ? "TODAY'S NOTES" : selectedKey > todayKey ? 'FUTURE NOTES' : 'PAST NOTES')
       : (today ? "TODAY'S DIARY" : selectedKey > todayKey ? 'FUTURE DIARY' : 'PAST DIARY');
     $('diaryTab').classList.toggle('active', selectedSection === 'diary');
     $('notesTab').classList.toggle('active', selectedSection === 'notes');
     $('diaryTab').setAttribute('aria-selected', String(selectedSection === 'diary'));
     $('notesTab').setAttribute('aria-selected', String(selectedSection === 'notes'));
+    for (const section of ['todolist','finished']) {
+      $(section+'Tab').classList.toggle('active',selectedSection===section);
+      $(section+'Tab').setAttribute('aria-selected',String(selectedSection===section));
+    }
     $('diaryTab').setAttribute('aria-label', 'Diary' + (selectedKey !== todayKey ? ', read only' : ', editable'));
     $('notesTab').setAttribute('aria-label', 'Notes' + (selectedKey < todayKey ? ', read only' : ', editable'));
     $('dateStateText').textContent = locked ? (selectedSection === 'notes' ? 'Notes locked' : 'Diary locked') : 'Editable';
@@ -369,6 +467,10 @@
     $('editor').setAttribute('aria-label', selectedSection === 'notes' ? 'Notes' : 'Diary entry');
     $('editor').placeholder = locked ? (selectedSection === 'notes' ? 'Past notes are read only.' : 'Diary entries are editable only today.') : selectedSection === 'notes' ? 'Write notes for this date…' : 'Write about your day…';
     $('previousDay').disabled = false;
+    $('previousDay').hidden=taskSection;
+    $('editorWrap').hidden=taskSection;
+    $('taskPanel').hidden=!taskSection;
+    if (taskSection) renderTasks();
     updateNavigation();
     const state = $('saveState'); state.className = locked ? 'save-state locked' : entry.savedAt ? 'save-state saved' : 'save-state';
     state.innerHTML = '<i class="status-dot"></i><span>' + (locked ? 'Locked' : entry.savedAt ? 'Saved' : 'Ready') + '</span>';
@@ -384,22 +486,22 @@
       clearTimeout(typingTimer); commitCurrent();
       todayKey = key;
       selectedKey = todayKey;
-      selectedSection = 'diary';
+      if (!isTaskSection()) selectedSection = 'diary';
       for (const date of Object.keys(entries)) if (isLocked(date)) entries[date].locked = true;
       getEntry(todayKey); renderDate(); schedulePersist();
-    } else if (selectedKey === todayKey) {
+    } else if (selectedKey === todayKey && !isTaskSection()) {
       const j = jalaliForKey(selectedKey);
       $('dateSubtitle').textContent = j.day + ' ' + j.monthName + ' ' + j.year + ' · ' + nowTime(now);
     }
   }
-  function selectDate(key, section=selectedSection) {
+  function selectDate(key, section=isTaskSection()?'diary':selectedSection) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(key)) return;
     clearTimeout(typingTimer);
     commitCurrent();
     selectedKey = key; selectedSection=section; getEntry(key); renderDate(); closeMenu(); persistNow();
   }
   function selectSection(section) {
-    if ((section !== 'diary' && section !== 'notes') || section === selectedSection) return;
+    if ((section !== 'diary' && section !== 'notes' && !isTaskSection(section)) || section === selectedSection) return;
     clearTimeout(typingTimer);
     commitCurrent();
     selectedSection=section;
@@ -422,13 +524,14 @@
 
   function autosaveLogBody(key) {
     const body = textNode('div', '', 'autosave-log');
-    body.append(textNode('p',autosaveLogSection === 'notes' ? 'Notes · ' + longDate(fromKey(key)) : 'Diary · ' + longDate(fromKey(key)),'autosave-log-section'));
+    const taskSection=isTaskSection(autosaveLogSection);
+    body.append(textNode('p',taskSection ? 'Todolist and Finished · all days' : autosaveLogSection === 'notes' ? 'Notes · ' + longDate(fromKey(key)) : 'Diary · ' + longDate(fromKey(key)),'autosave-log-section'));
     const date = textNode('p', '', 'autosave-log-date');
     date.append(textNode('strong', new Intl.DateTimeFormat(undefined,{weekday:'long',month:'long',day:'numeric',year:'numeric'}).format(fromKey(key))), textNode('span', jalaliLabel(key)));
-    body.append(date);
+    if (!taskSection) body.append(date);
     const log = activeRecord(key,autosaveLogSection).saveLog;
     if (!log.length) {
-      body.append(textNode('p', 'No autosave times have been recorded for this day yet.', 'hint'));
+      body.append(textNode('p', taskSection ? 'No autosave times have been recorded for your tasks yet.' : 'No autosave times have been recorded for this day yet.', 'hint'));
       return body;
     }
     const hasLegacy = log.some(item => item.source === 'legacy');
@@ -453,7 +556,7 @@
       const description = item.source === 'legacy' ? 'Last known save' : (item.count || 1) + ((item.count || 1) === 1 ? ' autosave in this block' : ' autosaves in this block');
       details.append(textNode('strong', item.line ? 'Line ' + item.line : 'Line not recorded', 'autosave-log-line'), textNode('small', description, 'hint'));
       row.append(timeButton, details);
-      if (dateKey(at) !== key) row.append(textNode('small', new Intl.DateTimeFormat(undefined,{month:'short',day:'numeric',year:'numeric'}).format(at), 'hint'));
+      if (taskSection || dateKey(at) !== key) row.append(textNode('small', new Intl.DateTimeFormat(undefined,{month:'short',day:'numeric',year:'numeric'}).format(at), 'hint'));
       list.append(row);
     }
     body.append(list);
@@ -468,6 +571,8 @@
     clearTimeout(addedWordsTimer); addedWordsTimer=0;
     $('editorHighlight').hidden=true; $('editorHighlight').replaceChildren();
     $('editor').classList.remove('showing-added-words');
+    for (const highlight of document.querySelectorAll('.task-highlight')) { highlight.hidden=true;highlight.replaceChildren(); }
+    for (const input of document.querySelectorAll('.task-text')) input.classList.remove('showing-added-words');
   }
   function locateMinuteAdditions(text,minute) {
     const tokens=wordTokens(text),used=new Set(),ranges=[];
@@ -497,6 +602,7 @@
     clearAddedWordHighlight();
     if(key!==selectedKey||section!==selectedSection){if(!$('calendarPage').hidden)closeCalendar();selectedKey=key;selectedSection=section;renderDate();persistNow();}
     if(!minute.changesKnown&&!minute.additions.length){showToast('Word history is unavailable for this older save.');return;}
+    if (isTaskSection(section)) { showTaskAdditions(minute);return; }
     const text=$('editor').value,ranges=locateMinuteAdditions(text,minute);
     if(!ranges.length){showToast('No words from this autosave block are in the current entry.');return;}
     const overlay=$('editorHighlight'),fragment=document.createDocumentFragment();
@@ -515,12 +621,36 @@
     overlay.scrollTop=$('editor').scrollTop;overlay.scrollLeft=$('editor').scrollLeft;
     addedWordsTimer=setTimeout(clearAddedWordHighlight,5000);
   }
+  function showTaskAdditions(block) {
+    const ranges=locateMinuteAdditions(taskText(),block);
+    let offset=0,marked=false;
+    const rows=new Map(Array.from($('taskList').children,row=>[row.dataset.taskId,row]));
+    for (const task of todolist.tasks) {
+      const row=rows.get(task.id),end=offset+task.text.length;
+      const matches=ranges.filter(range=>range.start>=offset && range.end<=end);
+      if (row && matches.length) {
+        const highlight=row.querySelector('.task-highlight'),fragment=document.createDocumentFragment();
+        let cursor=0;
+        for (const range of matches) {
+          const start=range.start-offset,stop=range.end-offset;
+          fragment.append(document.createTextNode(task.text.slice(cursor,start)),textNode('mark',task.text.slice(start,stop),'editor-added-word highlighted'));
+          cursor=stop;
+        }
+        fragment.append(document.createTextNode(task.text.slice(cursor)));
+        highlight.replaceChildren(fragment);highlight.style.direction=getComputedStyle(row.querySelector('.task-text')).direction;
+        highlight.hidden=false;row.querySelector('.task-text').classList.add('showing-added-words');marked=true;
+      }
+      offset=end+1;
+    }
+    if (marked) addedWordsTimer=setTimeout(clearAddedWordHighlight,5000);
+    else showToast('No words from this autosave block are in this task tab.');
+  }
   function showAutosaveLog(key=selectedKey) {
     closeMenu();
     clearAddedWordHighlight();
     autosaveLogKey = key;
     autosaveLogSection = selectedSection;
-    dialog(autosaveLogSection === 'notes' ? 'Notes autosave times' : 'Autosave times', autosaveLogBody(key), [{label:'Close',value:null}]);
+    dialog(isTaskSection() ? 'Task autosave times' : autosaveLogSection === 'notes' ? 'Notes autosave times' : 'Autosave times', autosaveLogBody(key), [{label:'Close',value:null}]);
   }
 
   function closeCalendar() {
@@ -615,7 +745,7 @@
       if (!ok) return;
       settings.use24Hour = choices.find(input => input.checked).value === '24';
       renderClock();
-      $('dateSubtitle').textContent = jalaliLabel(selectedKey) + ' · ' + nowTime();
+      if (!isTaskSection()) $('dateSubtitle').textContent = jalaliLabel(selectedKey) + ' · ' + nowTime();
       updateSavedAt(activeRecord()); updateMenuPreferences(); schedulePersist();
     });
   }
@@ -641,7 +771,7 @@
   async function encryptedBackup(password) {
     flushSession();
     const snapshot=stateSnapshot();
-    const plaintext=new TextEncoder().encode(JSON.stringify({format:'ADiaryT.Backup',version:1,exportedAt:isoNow(),entries:snapshot.entries}));
+    const plaintext=new TextEncoder().encode(JSON.stringify({format:'ADiaryT.Backup',version:1,exportedAt:isoNow(),entries:snapshot.entries,todolist:snapshot.todolist}));
     const salt=crypto.getRandomValues(new Uint8Array(16)),iv=crypto.getRandomValues(new Uint8Array(12));
     const key=await backupKey(password,salt,BACKUP_ITERATIONS);
     const aad=new TextEncoder().encode('ADiaryT.EncryptedBackup/v1');
@@ -660,7 +790,7 @@
   function showExportBackup() {
     closeMenu();
     const body=document.createElement('div');
-    body.append(textNode('p','This encrypted backup includes all dates, Diary entries, Notes, and autosave history. Keep the password safe; it cannot be recovered.','hint'));
+    body.append(textNode('p','This encrypted backup includes all dates, Diary entries, Notes, and autosave history, plus Todolist and Finished tasks. Keep the password safe; it cannot be recovered.','hint'));
     for(const [id,label] of [['backupPassword','Password'],['backupPasswordAgain','Confirm password']]){
       const row=textNode('label',label,'backup-password-row');
       const input=document.createElement('input');input.id=id;input.type='password';input.autocomplete='new-password';input.required=true;
@@ -694,23 +824,31 @@
       throw new Error('The backup contains an invalid diary date.');
     const imported=migrateDocuments({entries:backup.entries});
     if(Object.keys(imported).length!==rawEntries.length)throw new Error('The backup contains invalid diary data.');
-    return imported;
+    return {entries:imported,todolist:backup.todolist===undefined?null:normalizeTodolist(backup.todolist,true)};
   }
-  function confirmImportedEntries(imported) {
+  function confirmImportedEntries(backup) {
+    const imported=backup.entries;
     const dates=Object.keys(imported),existingCount=dates.filter(key=>{const old=entries[key];return old&&(old.text||old.savedAt||old.saveLog?.length||old.notes?.text||old.notes?.savedAt||old.notes?.saveLog?.length);}).length;
     const body=document.createElement('div');
     body.append(textNode('p','This encrypted backup contains '+dates.length+' '+(dates.length===1?'date':'dates')+'.'));
     body.append(textNode('p',existingCount+' matching '+(existingCount===1?'date will be replaced':'dates will be replaced')+'; other dates already on this device will be kept.','hint'));
+    if (backup.todolist) body.append(textNode('p','Todolist and Finished tasks will also be restored. Matching tasks will be replaced; tasks added only on this device will be kept.','hint'));
     dialog('Restore encrypted diary',body,[{label:'Cancel',value:false},{label:'Restore backup',value:true,className:'primary'}]).then(ok=>{
       if(!ok)return;
       flushSession();
       const merged = {...stateSnapshot(), entries:{...entries, ...imported}};
+      if (backup.todolist) {
+        const ids=new Set(backup.todolist.tasks.map(task=>task.id));
+        const tasks=[...backup.todolist.tasks,...todolist.tasks.filter(task=>!ids.has(task.id))];
+        merged.todolist={...backup.todolist,tasks,text:taskText(tasks)};
+      }
       if (window.ADiaryTNative && !native('persist', merged)) {
         showToast('Could not save the restored diary to device storage.', 5000);
         return;
       }
       saveLocal(merged);
       entries = merged.entries;
+      todolist=merged.todolist;
       renderDate();
       showToast('Imported '+dates.length+' '+(dates.length===1?'date':'dates')+'.');
     });
@@ -794,6 +932,11 @@
     $('previousDay').addEventListener('click', () => handleAction('previous'));
     $('diaryTab').addEventListener('click', () => selectSection('diary'));
     $('notesTab').addEventListener('click', () => selectSection('notes'));
+    $('todolistTab').addEventListener('click', () => selectSection('todolist'));
+    $('finishedTab').addEventListener('click', () => selectSection('finished'));
+    $('addTask').addEventListener('click',addTask);
+    window.addEventListener('resize',() => { if (isTaskSection()) for (const input of document.querySelectorAll('.task-text')) sizeTaskInput(input); });
+    document.fonts.ready.then(() => { if (isTaskSection()) for (const input of document.querySelectorAll('.task-text')) sizeTaskInput(input); });
     $('calendarBack').addEventListener('click', closeCalendar);
     $('savedAt').addEventListener('click', () => showAutosaveLog());
     $('savedAt').addEventListener('keydown', event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); showAutosaveLog(); } });
